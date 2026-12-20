@@ -7447,7 +7447,9 @@ body.mode-stats .brand span {
     if (!cloudClient) return notify('Connexion cloud indisponible. Recharge la page.');
     const email = $('duoEmail').value.trim().toLowerCase();
     if (!email) return notify('Saisis ton adresse e-mail avant de demander un lien.');
-    const { error } = await cloudClient.auth.resetPasswordForEmail(email);
+    const { error } = await cloudClient.auth.resetPasswordForEmail(email, {
+      redirectTo: 'https://krapule2luxe.github.io/toto/'
+    });
     if (error) return notify('Envoi impossible : ' + error.message);
     cloudStatus('Si cette adresse possède un compte, un e-mail de récupération vient d’être envoyé. Vérifie aussi les courriers indésirables.');
   };
