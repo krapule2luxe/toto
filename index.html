@@ -5466,6 +5466,8 @@ body.mode-stats .brand span {
         <div class="row" style="flex-wrap:wrap;margin-top:12px">
           <button type="button" class="btn primary" id="duoSignIn">Se connecter</button>
           <button type="button" class="btn" id="duoSignUp">Créer mon compte</button>
+          <button type="button" class="btn" id="duoForgotPassword">Mot de passe oublié ?</button>
+          <p class="muted" style="width:100%;font-size:12px;margin:2px 0 0">Si ton compte existe déjà et que ton e-mail a été confirmé, utilise « Se connecter ». Ne recrée pas un deuxième compte.</p>
         </div>
       </div>
       <div id="duoSpacePanel" hidden>
@@ -7335,6 +7337,12 @@ body.mode-stats .brand span {
     const { data: row, error } = await cloudClient.from('duo_state').select('payload').eq('space_id', cloudSpaceId).maybeSingle();
     if (error) throw error;
     if (row?.payload) {
+      // Backup local non-empty data before the cloud snapshot becomes authoritative.
+      const localSnapshot = JSON.stringify(data);
+      const localHasContent = (data.events?.length || data.projects?.length || data.expenses?.length || data.ideas?.length || data.memories?.length || data.cadeaux?.length || data.alignmentBlocks?.length);
+      if (localHasContent && localSnapshot !== JSON.stringify(row.payload)) {
+        try { localStorage.setItem(KEY + '_backup_before_cloud_' + Date.now(), localSnapshot); } catch (_) {}
+      }
       cloudApplying = true;
       data = { ...blank(), ...row.payload };
       migrateData(); saveLocalOnly(); render(); cloudApplying = false;
@@ -7377,40 +7385,98 @@ body.mode-stats .brand span {
     await loadCloudState();
   }
   async function initCloud() {
-    if (!cloudClient) { cloudStatus('Connexion cloud indisponible : rechargez le fichier avec une connexion Internet.'); return; }
-    const { data: { session } } = await cloudClient.auth.getSession();
-    if (session?.user) { cloudUser = session.user; try { await refreshCloudMembership(); } catch(e) { cloudStatus('Erreur cloud : ' + e.message); } }
-    cloudClient.auth.onAuthStateChange((_event, session) => {
+    if (!cloudClient) { cloudStatus('Connexion cloud indisponible : rechargez DUO avec une connexion Internet.'); return; }
+    const { data: { session }, error: sessionError } = await cloudClient.auth.getSession();
+    if (sessionError) cloudStatus('Impossible de restaurer la session : ' + sessionError.message);
+    // Le lien de récupération Supabase revient sur la même page avec type=recovery.
+    const hashParams = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+    if (session?.user && hashParams.get('type') === 'recovery') {
+      const nextPassword = prompt('Choisis ton nouveau mot de passe (8 caractères minimum) :');
+      if (nextPassword && nextPassword.length >= 8) {
+        const { error } = await cloudClient.auth.updateUser({ password: nextPassword });
+        if (error) notify('Mot de passe non modifié : ' + error.message);
+        else notify('Mot de passe modifié. Tu peux te reconnecter.');
+        history.replaceState({}, document.title, location.pathname + location.search);
+      } else if (nextPassword !== null) {
+        notify('Le mot de passe doit contenir au moins 8 caractères.');
+      }
+    }
+    if (session?.user) {
+      cloudUser = session.user;
+      try { await refreshCloudMembership(); } catch(e) { cloudStatus('Erreur cloud : ' + (e?.message || e)); }
+    }
+    cloudClient.auth.onAuthStateChange((_event, nextSession) => {
       setTimeout(async () => {
-        cloudUser = session?.user || null; cloudReady = false; cloudSpaceId = null;
-        if (cloudUser) { try { await refreshCloudMembership(); } catch(e) { cloudStatus('Erreur cloud : ' + e.message); } }
-        else { $('duoAuthPanel').hidden = false; $('duoSpacePanel').hidden = true; cloudStatus('Déconnecté.'); }
+        cloudUser = nextSession?.user || null; cloudReady = false; cloudSpaceId = null;
+        if (cloudUser) {
+          try { await refreshCloudMembership(); } catch(e) { cloudStatus('Erreur cloud : ' + (e?.message || e)); }
+        } else {
+          $('duoAuthPanel').hidden = false; $('duoSpacePanel').hidden = true;
+          cloudStatus('Déconnecté.');
+        }
       }, 0);
     });
   }
   $('duoSignUp').onclick = async () => {
-    const email = $('duoEmail').value.trim(), password = $('duoPassword').value;
-    if (!email || password.length < 8) return notify('Indique un e-mail et un mot de passe de 8 caractères minimum.');
+    if (!cloudClient) return notify('Connexion cloud indisponible. Recharge la page.');
+    const email = $('duoEmail').value.trim().toLowerCase(), password = $('duoPassword').value;
+    if (!email || password.length < 8) return notify('Indique un e-mail valide et un mot de passe de 8 caractères minimum.');
     const { data: result, error } = await cloudClient.auth.signUp({ email, password });
-    if (error) return notify(error.message);
-    if (!result.session) cloudStatus('Compte créé. Confirme ton adresse e-mail depuis le message reçu, puis connecte-toi.');
-    else notify('Compte créé.');
+    if (error) {
+      const msg = /already registered|already been registered|user already/i.test(error.message)
+        ? 'Ce compte existe déjà. Utilise « Se connecter » au lieu de créer un nouveau compte.'
+        : error.message;
+      return notify(msg);
+    }
+    if (!result.session) cloudStatus('Compte créé. Confirme ton adresse e-mail, puis reviens ici et utilise « Se connecter ».');
+    else notify('Compte créé et connecté.');
   };
   $('duoSignIn').onclick = async () => {
-    const { error } = await cloudClient.auth.signInWithPassword({ email: $('duoEmail').value.trim(), password: $('duoPassword').value });
-    if (error) notify(error.message); else notify('Connexion réussie.');
+    if (!cloudClient) return notify('Connexion cloud indisponible. Recharge la page.');
+    const email = $('duoEmail').value.trim().toLowerCase(), password = $('duoPassword').value;
+    if (!email || !password) return notify('Indique ton adresse e-mail et ton mot de passe.');
+    const { error } = await cloudClient.auth.signInWithPassword({ email, password });
+    if (error) {
+      const msg = /invalid login credentials/i.test(error.message)
+        ? 'E-mail ou mot de passe incorrect. Vérifie l’adresse utilisée à l’inscription ou utilise « Mot de passe oublié ? ».'
+        : error.message;
+      cloudStatus(msg); notify(msg);
+    } else { notify('Connexion réussie.'); }
   };
-  $('duoSignOut').onclick = async () => { cloudReady = false; await cloudClient.auth.signOut(); };
+  $('duoForgotPassword').onclick = async () => {
+    if (!cloudClient) return notify('Connexion cloud indisponible. Recharge la page.');
+    const email = $('duoEmail').value.trim().toLowerCase();
+    if (!email) return notify('Saisis ton adresse e-mail avant de demander un lien.');
+    const { error } = await cloudClient.auth.resetPasswordForEmail(email);
+    if (error) return notify('Envoi impossible : ' + error.message);
+    cloudStatus('Si cette adresse possède un compte, un e-mail de récupération vient d’être envoyé. Vérifie aussi les courriers indésirables.');
+  };
+  $('duoSignOut').onclick = async () => { if (!cloudClient) return; cloudReady = false; await cloudClient.auth.signOut(); };
   $('duoCreateSpace').onclick = async () => {
-    const { data: result, error } = await cloudClient.rpc('create_duo_space', { p_display_name: $('duoInviteName').value || data.me });
-    if (error) return notify(error.message);
-    cloudSpaceId = result[0].space_id; cloudInviteCode = result[0].invite_code;
-    try { await refreshCloudMembership(); } catch(e) { notify(e.message); }
+    if (!cloudUser) return notify('Connecte-toi avant de créer ton espace.');
+    const btn = $('duoCreateSpace'); btn.disabled = true;
+    try {
+      const { data: result, error } = await cloudClient.rpc('create_duo_space', { p_display_name: $('duoInviteName').value.trim() || data.me });
+      if (error) throw error;
+      if (!Array.isArray(result) || !result[0]?.space_id || !result[0]?.invite_code) throw new Error('Supabase n’a pas renvoyé le code d’invitation attendu.');
+      cloudSpaceId = result[0].space_id; cloudInviteCode = result[0].invite_code;
+      await refreshCloudMembership();
+      notify('Espace DUO créé. Ton code est affiché ci-dessous.');
+    } catch(e) { cloudStatus('Création impossible : ' + (e?.message || e)); notify('Création impossible : ' + (e?.message || e)); }
+    finally { btn.disabled = false; }
   };
   $('duoJoinSpace').onclick = async () => {
-    const { error } = await cloudClient.rpc('join_duo_space', { p_invite_code: $('duoInviteCode').value, p_display_name: data.me });
-    if (error) return notify(error.message);
-    try { await refreshCloudMembership(); } catch(e) { notify(e.message); }
+    if (!cloudUser) return notify('Connecte-toi avant de rejoindre un espace.');
+    const code = $('duoInviteCode').value.trim().toUpperCase();
+    if (!code) return notify('Saisis le code d’invitation.');
+    const btn = $('duoJoinSpace'); btn.disabled = true;
+    try {
+      const { error } = await cloudClient.rpc('join_duo_space', { p_invite_code: code, p_display_name: data.me });
+      if (error) throw error;
+      await refreshCloudMembership();
+      notify('Tu as rejoint l’espace DUO.');
+    } catch(e) { cloudStatus('Impossible de rejoindre : ' + (e?.message || e)); notify('Impossible de rejoindre : ' + (e?.message || e)); }
+    finally { btn.disabled = false; }
   };
   $('duoCopyInvite').onclick = () => { navigator.clipboard?.writeText(cloudInviteCode); notify('Code copié.'); };
   $('duoSyncNow').onclick = async () => { try { await loadCloudState(); notify('Synchronisation vérifiée.'); } catch(e) { notify(e.message); } };
@@ -11500,5 +11566,8 @@ details.proj-lines summary{cursor:pointer;font-weight:600;font-size:13px}
   @keyframes cardFlip360{0%{transform:rotateY(0)}50%{transform:rotateY(180deg);box-shadow:0 0 40px #67e8f9}100%{transform:rotateY(360deg)}}
 }
 </style>
+
+
+
 
 </body>
