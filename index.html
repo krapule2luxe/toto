@@ -5485,6 +5485,14 @@ body.mode-stats .brand span {
           <div class="row" style="align-items:center;gap:10px"><strong id="duoInviteDisplay" style="font-size:24px;letter-spacing:3px"></strong><button type="button" class="btn" id="duoCopyInvite">Copier</button></div>
           <p class="muted" id="duoMemberStatus"></p>
           <button type="button" class="btn" id="duoSyncNow">Synchroniser maintenant</button>
+          <div style="height:16px"></div>
+          <div class="card" style="padding:14px;margin-top:8px">
+            <h4 style="margin:0 0 8px">Rejoindre un autre espace</h4>
+            <p class="muted" style="font-size:13px">Tu as déjà un espace ? Saisis ici le code affiché sur le téléphone de ton/ta partenaire. Ton ancien espace et sa sauvegarde cloud seront conservés, mais ton compte basculera vers le nouvel espace.</p>
+            <label class="label" for="duoSwitchCode">Code d'invitation du/de la partenaire</label>
+            <input class="field" id="duoSwitchCode" placeholder="CODE D'INVITATION" autocapitalize="characters" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn primary" id="duoSwitchSpace" style="margin-top:10px;width:100%">Rejoindre cet espace</button>
+          </div>
         </div>
         <button type="button" class="btn danger" id="duoSignOut" style="margin-top:12px">Déconnexion</button>
       </div>
@@ -7481,6 +7489,25 @@ body.mode-stats .brand span {
     finally { btn.disabled = false; }
   };
   $('duoCopyInvite').onclick = () => { navigator.clipboard?.writeText(cloudInviteCode); notify('Code copié.'); };
+  $('duoSwitchSpace').onclick = async () => {
+    if (!cloudUser) return notify('Connecte-toi avant de rejoindre un espace.');
+    const code = $('duoSwitchCode').value.trim().toUpperCase();
+    if (!code) return notify('Saisis le code affiché sur le téléphone de ton/ta partenaire.');
+    if (code === cloudInviteCode) return notify('C’est déjà ton espace. Saisis le code de l’autre personne.');
+    const confirmed = confirm('Rejoindre cet autre espace DUO ? Ton compte quittera son espace actuel. L’ancien espace et sa sauvegarde cloud ne seront pas supprimés. Une copie locale de tes données sera conservée avant le chargement des données du nouvel espace.');
+    if (!confirmed) return;
+    const btn = $('duoSwitchSpace'); btn.disabled = true;
+    try {
+      const { error } = await cloudClient.rpc('join_duo_space', { p_invite_code: code, p_display_name: data.me });
+      if (error) throw error;
+      $('duoSwitchCode').value = '';
+      await refreshCloudMembership();
+      notify('Tu as rejoint le nouvel espace DUO.');
+    } catch(e) {
+      cloudStatus('Impossible de rejoindre : ' + (e?.message || e));
+      notify('Impossible de rejoindre : ' + (e?.message || e));
+    } finally { btn.disabled = false; }
+  };
   $('duoSyncNow').onclick = async () => { try { await loadCloudState(); notify('Synchronisation vérifiée.'); } catch(e) { notify(e.message); } };
 
   /* --- PARAMÈTRES --- */
